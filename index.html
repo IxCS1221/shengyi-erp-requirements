@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>盛毅 ERP 需求收集與追蹤系統</title>
+<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7/babel.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo } = React;
+
+/* 部署 Apps Script 後把網頁應用程式網址貼在這裡 */
+const API_URL = "https://script.google.com/macros/s/AKfycby9ejSBxP4a8maKnE3GG66YHgM4FGD8rJp8Az1w0WYiGaAgKy11EbPOFkgHveJr1lVS_w/exec";
+
+/* 網址加 ?pm=1 開放完整功能（追蹤表/儀表板/編輯規格）；一般同事連結預設只看到提案單 */
+const IS_ADMIN = new URLSearchParams(window.location.search).get('pm') === '1';
+
+const EMPTY_FORM = {
+  department: "業務部",
+  requester: "",
+  module: "",
+  type: "流程優化",
+  priority: "中",
+  frequency: "每天",
+  title: "",
+  asIs: "",
+  toBe: "",
+  hasScreenshot: "無",
+  involvedDepts: "",
+  involvedFields: ""
+};
+
+function App() {
+  const [requirements, setRequirements] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [activeTab, setActiveTab] = useState(IS_ADMIN ? 'spreadsheet' : 'new-request');
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [filterDept, setFilterDept] = useState('All');
+  const [filterPriority, setFilterPriority] = useState('All');
+  const [filterResolution, setFilterResolution] = useState('All');
+
+  const [selectedReq, setSelectedReq] = useState(null);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+
+  const [toastMessage, setToastMessage] = useState('');
+  const [newReqForm, setNewReqForm] = useState(EMPTY_FORM);
+
+  const showToast = (msg) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(''), 3000);
+  };
+
+  useEffect(() => {
+    if (!API_URL || API_URL.indexOf('PASTE_YOUR') === 0) {
+      setLoadError('尚未設定 API_URL，請聯絡系統管理者完成部署設定。');
+      setLoading(false);
+      return;
+    }
+    fetch(API_URL)
+      .then(r => r.json())
+      .then(res => {
+        if (res.ok) setRequirements(res.data);
+        else setLoadError(res.error || '讀取資料失敗');
+      })
+      .catch(err => setLoadError('連線失敗：' + err.message))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const filteredRequirements = useMemo(() => {
+    return requirements.filter(item => {
+      const matchesSearch =
+        item.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        item.asIs.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        item.toBe.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        item.id.includes(searchTerm) ||
+        item.requester.toLowerCase().includes(searchTerm.toLowerCase());
+
+      const matchesDept = filterDept === 'All' || item.department === filterDept;
+      const matchesPriority = filterPriority === 'All' || item.priority === filterPriority;
+      const matchesResolution = filterResolution === 'All' || item.resolution === filterResolution;
+
+      return matchesSearch && matchesDept && matchesPriority && matchesResolution;
+    });
+  }, [requirements, searchTerm, filterDept, filterPriority, filterResolution]);
+
+  const stats = useMemo(() => {
+    const total = requirements.length;
+    const highPriority = requirements.filter(r => r.priority === '高').length;
+    const toResolve = requirements.filter(r => r.resolution === '待討論' || !r.resolution).length;
+    const acceptedForRewrite = requirements.filter(r => r.resolution === '是').length;
+
+    let totalHours = 0;
+    requirements.forEach(r => {
+      const match = r.engHours && r.engHours.match(/(\d+)\s*小時/);
+      if (match) totalHours += parseInt(match[1], 10);
+    });
+
+    return { total, highPriority, toResolve, acceptedForRewrite, totalHours };
+  }, [requirements]);
+
+  const handleCreateRequest = (e) => {
+    e.preventDefault();
+    if (!newReqForm.title || !newReqForm.asIs || !newReqForm.toBe || !newReqForm.requester) {
+      showToast("⚠️ 請完整填寫必填欄位（提案人、標題、痛點、期望改善狀態）！");
+      return;
+    }
+    setSubmitting(true);
+    fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'create', data: newReqForm })
+    })
+      .then(r => r.json())
+      .then(res => {
+        if (!res.ok) throw new Error(res.error || '送出失敗');
+        setRequirements(prev => [res.data, ...prev]);
+        showToast(`🎉 成功提交提案 #${res.data.id}！已排入追蹤清單。`);
+        setNewReqForm(EMPTY_FORM);
+        if (IS_ADMIN) setActiveTab('spreadsheet');
+      })
+      .catch(err => showToast('❌ 送出失敗：' + err.message))
+      .finally(() => setSubmitting(false));
+  };
+
+  const handleSaveEdit = (editedReq) => {
+    fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'update', data: editedReq })
+    })
+      .then(r => r.json())
+      .then(res => {
+        if (!res.ok) throw new Error(res.error || '更新失敗');
+        setRequirements(prev => prev.map(item => item.id === editedReq.id ? editedReq : item));
+        setIsEditModalOpen(false);
+        showToast(`💾 成功更新需求 #${editedReq.id} 規格與評估。`);
+      })
+      .catch(err => showToast('❌ 更新失敗：' + err.message));
+  };
+
+  const handleExportCSV = () => {
+    const headers = [
+      "編號", "提出日期", "提出部門", "提出人員", "受影響模組", "問題類型", "優先等級", "發生頻率",
+      "問題/需求標題", "目前現況與痛點 (As-Is)", "期望改善後狀態 (To-Be)", "是否有截圖或範例資料",
+      "涉及部門", "涉及資料欄位", "不在主檔時處理方式 (PM定義)", "是否需要API串接/外部系統 (PM定義)",
+      "API串接規格與目的 (PM定義)", "工程師判斷：影響範圍 (工程師填寫)", "工程師判斷：需調整資料庫 (工程師填寫)",
+      "工程師判斷：預估工時/難度 (工程師填寫)", "是否納入 .NET 新版重寫 (決議)"
+    ];
+
+    const rows = requirements.map(item => [
+      item.id, item.date, item.department, item.requester, item.module, item.type, item.priority,
+      item.frequency, item.title, item.asIs, item.toBe, item.hasScreenshot, item.involvedDepts,
+      item.involvedFields, item.noMasterRule, item.needApi, item.apiSpecs, item.engScope,
+      item.engDbChange, item.engHours, item.resolution
+    ]);
+
+    const csvContent = "﻿" + [
+      headers.join(","),
+      ...rows.map(row => row.map(value => `"${String(value || '').replace(/"/g, '""')}"`).join(","))
+    ].join("\n");
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", `盛毅_ERP_優化與重寫需求追蹤表_${new Date().toISOString().split('T')[0]}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToast("⬇️ 已成功匯出 CSV 檔案，可直接匯入 Google Sheet！");
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-500">
+        讀取中...
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-rose-600 px-6 text-center">
+        {loadError}
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800">
+
+      {toastMessage && (
+        <div className="fixed top-4 left-1/2 transform -translate-x-1/2 z-50 bg-slate-900 text-white px-6 py-3 rounded-xl shadow-2xl flex items-center gap-2 border border-slate-700">
+          <span className="font-medium text-sm">{toastMessage}</span>
+        </div>
+      )}
+
+      <header className="bg-slate-900 text-white shadow-md px-6 py-4 flex flex-wrap justify-between items-center gap-4">
+        <div className="flex items-center gap-3">
+          <div className="bg-gradient-to-tr from-teal-500 to-emerald-400 p-2.5 rounded-xl shadow-lg shadow-teal-950/40">
+            <svg className="w-6 h-6 text-slate-900" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M19.5 12h-15m0 0l6.75 6.75M4.5 12l6.75-6.75"></path>
+            </svg>
+          </div>
+          <div>
+            <h1 className="text-xl font-bold tracking-wide">盛毅 ERP 需求收集與追蹤系統</h1>
+            <p className="text-xs text-slate-400">同事回報問題、優化建議，統一收集追蹤</p>
+          </div>
+        </div>
+
+        {IS_ADMIN && (
+          <div className="flex items-center gap-2 bg-slate-800 p-1 rounded-xl border border-slate-700">
+            <button
+              onClick={() => setActiveTab('spreadsheet')}
+              className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-200 ${activeTab === 'spreadsheet' ? 'bg-teal-500 text-slate-950 shadow-md' : 'text-slate-300 hover:text-white'}`}
+            >
+              📋 全功能追蹤表
+            </button>
+            <button
+              onClick={() => setActiveTab('dashboard')}
+              className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-200 ${activeTab === 'dashboard' ? 'bg-teal-500 text-slate-950 shadow-md' : 'text-slate-300 hover:text-white'}`}
+            >
+              📊 專案統計儀表板
+            </button>
+            <button
+              onClick={() => setActiveTab('new-request')}
+              className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-200 ${activeTab === 'new-request' ? 'bg-teal-500 text-slate-950 shadow-md' : 'text-slate-300 hover:text-white'}`}
+            >
+              ➕ 同事快速提案單
+            </button>
+          </div>
+        )}
+      </header>
+
+      <main className="flex-1 p-6 max-w-7xl w-full mx-auto">
+
+        {IS_ADMIN && activeTab === 'dashboard' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+              <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80">
+                <span className="text-xs font-semibold text-slate-400 block mb-1">彙整提案總件數</span>
+                <span className="text-3xl font-extrabold text-slate-900">{stats.total}</span>
+              </div>
+              <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80">
+                <span className="text-xs font-semibold text-slate-400 block mb-1">🔴 高優先級件數</span>
+                <span className="text-3xl font-extrabold text-rose-600">{stats.highPriority}</span>
+              </div>
+              <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80">
+                <span className="text-xs font-semibold text-slate-400 block mb-1">📝 待討論/未決議件數</span>
+                <span className="text-3xl font-extrabold text-amber-500">{stats.toResolve}</span>
+              </div>
+              <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80">
+                <span className="text-xs font-semibold text-slate-400 block mb-1">🚀 確定納入 .NET 重寫</span>
+                <span className="text-3xl font-extrabold text-teal-600">{stats.acceptedForRewrite}</span>
+              </div>
+              <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80">
+                <span className="text-xs font-semibold text-slate-400 block mb-1">⏱️ 已估算總開發工時</span>
+                <span className="text-3xl font-extrabold text-slate-900">{stats.totalHours} <span className="text-sm font-medium text-slate-500">小時</span></span>
+              </div>
+            </div>
+
+            <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+              <h3 className="text-base font-bold text-slate-900 mb-4 flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-teal-500"></span> 各部門提出統計
+              </h3>
+              <div className="space-y-4">
+                {['業務部', '財務會計部', '倉管部'].map(dept => {
+                  const count = requirements.filter(r => r.department === dept).length;
+                  const percent = stats.total > 0 ? (count / stats.total) * 100 : 0;
+                  return (
+                    <div key={dept}>
+                      <div className="flex justify-between text-sm mb-1">
+                        <span className="font-semibold text-slate-700">{dept}</span>
+                        <span className="font-bold text-slate-900">{count} 件 ({Math.round(percent)}%)</span>
+                      </div>
+                      <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
+                        <div className="bg-teal-500 h-full rounded-full transition-all duration-500" style={{ width: `${percent}%` }}></div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {IS_ADMIN && activeTab === 'spreadsheet' && (
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex flex-col">
+
+            <div className="p-5 border-b border-slate-200 bg-slate-50/50 flex flex-wrap gap-4 items-center justify-between">
+              <div className="flex flex-wrap gap-3 items-center flex-1 min-w-[300px]">
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="搜尋編號、標題、痛點或同仁..."
+                  className="flex-1 max-w-xs px-4 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+                <select value={filterDept} onChange={(e) => setFilterDept(e.target.value)} className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white">
+                  <option value="All">所有部門</option>
+                  <option value="業務部">業務部</option>
+                  <option value="財務會計部">財務會計部</option>
+                  <option value="倉管部">倉管部</option>
+                </select>
+                <select value={filterPriority} onChange={(e) => setFilterPriority(e.target.value)} className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white">
+                  <option value="All">所有優先級</option>
+                  <option value="高">🔴 高優先級</option>
+                  <option value="中">🟡 中優先級</option>
+                  <option value="低">🔵 低優先級</option>
+                </select>
+                <select value={filterResolution} onChange={(e) => setFilterResolution(e.target.value)} className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white">
+                  <option value="All">重寫決議狀態</option>
+                  <option value="是">是 (納入重寫)</option>
+                  <option value="待討論">待討論</option>
+                  <option value="否">否 (不重寫)</option>
+                </select>
+              </div>
+              <button onClick={handleExportCSV} className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 text-white rounded-xl text-sm font-bold shadow-sm hover:bg-emerald-700 transition-all">
+                ⬇️ 匯出 Google Sheet (CSV)
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[1200px]">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-600 text-xs font-bold uppercase tracking-wider border-b border-slate-200">
+                    <th className="py-3.5 px-4 text-center w-16">編號</th>
+                    <th className="py-3.5 px-4 w-28">提出部門</th>
+                    <th className="py-3.5 px-4 w-24">提案人員</th>
+                    <th className="py-3.5 px-4 w-28">受影響模組</th>
+                    <th className="py-3.5 px-4 w-24 text-center">優先等級</th>
+                    <th className="py-3.5 px-4 w-56">優化需求標題</th>
+                    <th className="py-3.5 px-4 w-80">目前現況與痛點 (As-Is)</th>
+                    <th className="py-3.5 px-4 w-80">期望改善狀態 (To-Be)</th>
+                    <th className="py-3.5 px-4 w-36 text-center">API 串接需求</th>
+                    <th className="py-3.5 px-4 w-32 text-center">預估工時</th>
+                    <th className="py-3.5 px-4 w-28 text-center">納入重寫決議</th>
+                    <th className="py-3.5 px-4 text-center w-28">操作核決</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filteredRequirements.length === 0 ? (
+                    <tr>
+                      <td colSpan="12" className="py-12 text-center text-slate-400 font-medium">
+                        🔍 目前還沒有資料，或查無符合篩選條件的需求提案。
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredRequirements.map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-4 px-4 font-bold text-center text-slate-500">{item.id}</td>
+                        <td className="py-4 px-4 font-semibold text-slate-700">{item.department}</td>
+                        <td className="py-4 px-4 text-slate-600">{item.requester}</td>
+                        <td className="py-4 px-4">
+                          <span className="bg-slate-100 text-slate-800 text-xs px-2.5 py-1 rounded-full font-medium">{item.module || "未分類"}</span>
+                        </td>
+                        <td className="py-4 px-4 text-center">
+                          <span className={`inline-block px-2.5 py-1 rounded-lg text-xs font-bold ${
+                            item.priority === '高' ? 'bg-rose-50 text-rose-700 border border-rose-100' :
+                            item.priority === '中' ? 'bg-amber-50 text-amber-700 border border-amber-100' :
+                            'bg-sky-50 text-sky-700 border border-sky-100'
+                          }`}>
+                            {item.priority === '高' ? '🔴 高' : item.priority === '中' ? '🟡 中' : '🔵 低'}
+                          </span>
+                        </td>
+                        <td className="py-4 px-4 font-bold text-slate-900 truncate max-w-[220px]" title={item.title}>{item.title}</td>
+                        <td className="py-4 px-4 text-xs text-slate-500 max-w-[320px]" title={item.asIs}>{item.asIs}</td>
+                        <td className="py-4 px-4 text-xs text-slate-700 font-medium max-w-[320px]" title={item.toBe}>{item.toBe}</td>
+                        <td className="py-4 px-4 text-center">
+                          <span className={`text-xs px-2 py-0.5 rounded font-semibold ${item.needApi === '是' ? 'bg-indigo-50 text-indigo-700 border border-indigo-100' : 'bg-slate-100 text-slate-500'}`}>
+                            {item.needApi === '是' ? '🔌 外部 API' : '本機運作'}
+                          </span>
+                        </td>
+                        <td className="py-4 px-4 text-center font-semibold text-slate-700">{item.engHours || '待估算'}</td>
+                        <td className="py-4 px-4 text-center">
+                          <span className={`px-2.5 py-1 rounded text-xs font-bold ${
+                            item.resolution === '是' ? 'bg-teal-100 text-teal-800' :
+                            item.resolution === '否' ? 'bg-rose-100 text-rose-800' :
+                            'bg-amber-100 text-amber-800'
+                          }`}>
+                            {item.resolution}
+                          </span>
+                        </td>
+                        <td className="py-4 px-4 text-center">
+                          <div className="flex justify-center gap-1.5">
+                            <button onClick={() => { setSelectedReq(item); setIsDetailModalOpen(true); }} className="p-1.5 text-slate-600 hover:text-indigo-600 hover:bg-slate-100 rounded-lg" title="檢視詳情">👁️</button>
+                            <button onClick={() => { setSelectedReq(JSON.parse(JSON.stringify(item))); setIsEditModalOpen(true); }} className="p-1.5 text-slate-600 hover:text-teal-600 hover:bg-slate-100 rounded-lg" title="PM與工程師核決">⚙️</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-4 border-t border-slate-200 bg-slate-50 text-xs text-slate-500 flex justify-between items-center">
+              <span>顯示第 1 至 {filteredRequirements.length} 筆項目（共 {requirements.length} 筆）</span>
+              <span className="font-medium text-slate-600">💡 點選表格最右方的 ⚙️ 按鈕，可直接填寫「工程師工時」與「重寫決議」。</span>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'new-request' && (
+          <div className="max-w-2xl mx-auto bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+            <div className="bg-gradient-to-r from-slate-900 to-slate-800 text-white p-6">
+              <h2 className="text-lg font-bold">盛毅 ERP 需求優化提案單（同仁填寫版）</h2>
+              <p className="text-xs text-slate-400 mt-1">請用簡單的白話文，告訴我們新版系統該如何改善，以利後續規劃！</p>
+            </div>
+
+            <form onSubmit={handleCreateRequest} className="p-6 space-y-5">
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 uppercase mb-2">提案部門 *</label>
+                  <select value={newReqForm.department} onChange={(e) => setNewReqForm({...newReqForm, department: e.target.value})} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm">
+                    <option value="業務部">業務部</option>
+                    <option value="財務會計部">財務會計部</option>
+                    <option value="倉管部">倉管部</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 uppercase mb-2">提案同仁姓名 *</label>
+                  <input type="text" required value={newReqForm.requester} onChange={(e) => setNewReqForm({...newReqForm, requester: e.target.value})} placeholder="例：王小明" className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm" />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 uppercase mb-2">受影響模組/作業 *</label>
+                  <input type="text" required value={newReqForm.module} onChange={(e) => setNewReqForm({...newReqForm, module: e.target.value})} placeholder="例：報價、訂單、出貨、客戶資料..." className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 uppercase mb-2">問題類型 *</label>
+                  <select value={newReqForm.type} onChange={(e) => setNewReqForm({...newReqForm, type: e.target.value})} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm">
+                    <option value="資料建檔防呆">資料建檔防呆</option>
+                    <option value="流程優化">流程優化</option>
+                    <option value="API 串接">API 串接 / 外部系統</option>
+                    <option value="介面易用性">介面易用性</option>
+                    <option value="其他">其他</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 uppercase mb-2">問題嚴重等級 *</label>
+                <select value={newReqForm.priority} onChange={(e) => setNewReqForm({...newReqForm, priority: e.target.value})} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm">
+                  <option value="高">🔴 高：會影響正常出單、對帳或營收</option>
+                  <option value="中">🟡 中：系統難用、常造成不便，但有替代做法</option>
+                  <option value="低">🔵 低：單純介面美化、調整欄位順序等</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 uppercase mb-2">優化需求標題（一句話簡述） *</label>
+                <input type="text" required value={newReqForm.title} onChange={(e) => setNewReqForm({...newReqForm, title: e.target.value})} placeholder="例：產品項目必須要有建檔才能輸入銷貨單" className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm" />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 uppercase mb-2">目前現況與痛點 (As-Is) *</label>
+                <textarea required rows="3" value={newReqForm.asIs} onChange={(e) => setNewReqForm({...newReqForm, asIs: e.target.value})} placeholder="請描述現在怎麼做？哪裡容易出錯？造成什麼困擾？" className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm"></textarea>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 uppercase mb-2">期望改善後狀態 (To-Be) *</label>
+                <textarea required rows="3" value={newReqForm.toBe} onChange={(e) => setNewReqForm({...newReqForm, toBe: e.target.value})} placeholder="新系統應該要怎麼做？是否有防呆規則？" className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm"></textarea>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 uppercase mb-2">發生頻率</label>
+                  <select value={newReqForm.frequency} onChange={(e) => setNewReqForm({...newReqForm, frequency: e.target.value})} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm">
+                    <option value="每天">每天發生</option>
+                    <option value="每週">每週發生</option>
+                    <option value="偶爾">偶爾發生</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 uppercase mb-2">是否有範例資料或截圖</label>
+                  <input type="text" value={newReqForm.hasScreenshot} onChange={(e) => setNewReqForm({...newReqForm, hasScreenshot: e.target.value})} placeholder="例：無 / 有，在雲端資料夾..." className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm" />
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 flex justify-end gap-3">
+                <button type="submit" disabled={submitting} className="px-6 py-2.5 bg-slate-900 text-white hover:bg-slate-800 rounded-xl text-sm font-semibold shadow-md transition-all disabled:opacity-50">
+                  {submitting ? '送出中...' : '確認送出提案'}
+                </button>
+              </div>
+
+            </form>
+          </div>
+        )}
+
+      </main>
+
+      <footer className="bg-slate-100 py-6 px-8 border-t border-slate-200 mt-12 text-center text-xs text-slate-400">
+        <p className="font-medium text-slate-500">© 盛毅有限公司 ERP 需求收集與追蹤系統</p>
+      </footer>
+
+      {IS_ADMIN && isDetailModalOpen && selectedReq && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full shadow-2xl overflow-hidden border border-slate-200">
+            <div className="bg-slate-950 text-white p-6 flex justify-between items-center">
+              <div>
+                <span className="text-xs font-mono text-teal-400"># {selectedReq.id} • {selectedReq.department}</span>
+                <h3 className="text-lg font-bold mt-1">{selectedReq.title}</h3>
+              </div>
+              <button onClick={() => setIsDetailModalOpen(false)} className="text-slate-400 hover:text-white text-xl">✕</button>
+            </div>
+            <div className="p-6 space-y-6 max-h-[70vh] overflow-y-auto">
+              <div>
+                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2 border-b border-slate-100 pb-1">👤 同仁原始提案描述</h4>
+                <div className="grid grid-cols-2 gap-4 text-sm mb-4">
+                  <div><strong>提案人：</strong>{selectedReq.requester}</div>
+                  <div><strong>提出日期：</strong>{selectedReq.date}</div>
+                  <div><strong>受影響模組：</strong>{selectedReq.module}</div>
+                  <div><strong>發生頻率：</strong>{selectedReq.frequency}</div>
+                </div>
+                <div className="space-y-4">
+                  <div className="bg-rose-50/50 p-4 rounded-xl border border-rose-100/60">
+                    <strong className="block text-xs text-rose-800 font-bold mb-1">【現在痛點 (As-Is)】</strong>
+                    <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">{selectedReq.asIs}</p>
+                  </div>
+                  <div className="bg-teal-50/50 p-4 rounded-xl border border-teal-100/60">
+                    <strong className="block text-xs text-teal-800 font-bold mb-1">【期望改善狀態 (To-Be)】</strong>
+                    <p className="text-sm text-slate-800 whitespace-pre-line leading-relaxed font-medium">{selectedReq.toBe}</p>
+                  </div>
+                </div>
+              </div>
+              <div className="pt-4 border-t border-slate-100">
+                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2 border-b border-slate-100 pb-1">⚙️ PM 與工程師評估規格</h4>
+                <div className="grid grid-cols-2 gap-4 text-sm mb-4">
+                  <div><strong>外部 API 串接：</strong>{selectedReq.needApi === '是' ? '🔌 是' : '❌ 否'}</div>
+                  <div><strong>API 串接規格：</strong>{selectedReq.apiSpecs}</div>
+                  <div><strong>主檔防呆設定：</strong>{selectedReq.noMasterRule}</div>
+                  <div><strong>調整資料庫：</strong>{selectedReq.engDbChange}</div>
+                  <div><strong>預估開發工時：</strong>{selectedReq.engHours}</div>
+                  <div><strong>工程師判定範圍：</strong>{selectedReq.engScope}</div>
+                </div>
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
+                  <span className="text-xs font-bold text-slate-500 block mb-1">重寫決議：</span>
+                  <span className={`inline-block px-3 py-1 rounded text-sm font-bold ${selectedReq.resolution === '是' ? 'bg-teal-100 text-teal-800' : 'bg-amber-100 text-amber-800'}`}>
+                    {selectedReq.resolution === '是' ? '✓ 已核准並納入 .NET 重寫清單' : '✏️ 待專案會議討論'}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div className="bg-slate-50 p-4 border-t border-slate-100 flex justify-end gap-2">
+              <button onClick={() => { setIsDetailModalOpen(false); setSelectedReq(JSON.parse(JSON.stringify(selectedReq))); setIsEditModalOpen(true); }} className="px-5 py-2.5 bg-slate-900 text-white rounded-xl text-sm font-bold hover:bg-slate-800">編輯規格評估</button>
+              <button onClick={() => setIsDetailModalOpen(false)} className="px-5 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-sm font-semibold hover:bg-slate-200">關閉</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {IS_ADMIN && isEditModalOpen && selectedReq && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full shadow-2xl overflow-hidden border border-slate-200">
+            <div className="bg-slate-900 text-white p-6 flex justify-between items-center">
+              <div>
+                <span className="text-xs font-mono text-teal-400">專案經理與工程師工作台</span>
+                <h3 className="text-lg font-bold">編輯需求 & 技術評估規格 (ID: #{selectedReq.id})</h3>
+              </div>
+              <button onClick={() => setIsEditModalOpen(false)} className="text-slate-400 hover:text-white text-xl">✕</button>
+            </div>
+            <div className="p-6 space-y-5 max-h-[70vh] overflow-y-auto text-sm">
+              <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-3">
+                <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">1. 業務情境痛點與期望 (同仁描述)</h4>
+                <div>
+                  <strong>提案標題：</strong>
+                  <input type="text" value={selectedReq.title} onChange={(e) => setSelectedReq({...selectedReq, title: e.target.value})} className="w-full mt-1 p-2 border border-slate-300 rounded-lg text-xs" />
+                </div>
+                <div>
+                  <strong>期望改善狀態 (To-Be)：</strong>
+                  <textarea rows="2" value={selectedReq.toBe} onChange={(e) => setSelectedReq({...selectedReq, toBe: e.target.value})} className="w-full mt-1 p-2 border border-slate-300 rounded-lg text-xs" />
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <h4 className="text-xs font-bold text-indigo-600 uppercase tracking-wider border-b border-indigo-100 pb-1">2. PM 業務規格定義 (業務限制定義)</h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">未在產品/客戶主檔時處理方式：</label>
+                    <input type="text" value={selectedReq.noMasterRule} onChange={(e) => setSelectedReq({...selectedReq, noMasterRule: e.target.value})} placeholder="例：強制攔截禁止存檔 / 跳出提醒但可例外" className="w-full p-2.5 border border-slate-300 rounded-xl" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">是否需要外部 API / 系統串接？</label>
+                    <select value={selectedReq.needApi} onChange={(e) => setSelectedReq({...selectedReq, needApi: e.target.value})} className="w-full p-2.5 border border-slate-300 rounded-xl bg-white">
+                      <option value="否">❌ 否 (全系統自建邏輯)</option>
+                      <option value="是">🔌 是 (需串接外部系統)</option>
+                    </select>
+                  </div>
+                </div>
+                {selectedReq.needApi === '是' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">API 串接規格說明：</label>
+                    <textarea rows="2" value={selectedReq.apiSpecs} onChange={(e) => setSelectedReq({...selectedReq, apiSpecs: e.target.value})} placeholder="請說明串接對象與預期傳遞之 API 參數格式。" className="w-full p-2.5 border border-slate-300 rounded-xl"></textarea>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-4 pt-2">
+                <h4 className="text-xs font-bold text-emerald-600 uppercase tracking-wider border-b border-emerald-100 pb-1">3. 工程師技術評估 (.NET 開發架構)</h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">工程師影響範圍判斷：</label>
+                    <input type="text" value={selectedReq.engScope} onChange={(e) => setSelectedReq({...selectedReq, engScope: e.target.value})} placeholder="例：前端畫面防呆 + 後端 API + DB調整" className="w-full p-2.5 border border-slate-300 rounded-xl" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">是否需要調整 / 新增資料庫欄位？</label>
+                    <select value={selectedReq.engDbChange} onChange={(e) => setSelectedReq({...selectedReq, engDbChange: e.target.value})} className="w-full p-2.5 border border-slate-300 rounded-xl bg-white">
+                      <option value="否">否 (使用現有資料庫結構)</option>
+                      <option value="是">是 (需變更 schema 或加欄位)</option>
+                      <option value="待確認">待確認</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">預估開發工時/難度：</label>
+                    <input type="text" value={selectedReq.engHours} onChange={(e) => setSelectedReq({...selectedReq, engHours: e.target.value})} placeholder="例：高 / 35 小時" className="w-full p-2.5 border border-slate-300 rounded-xl" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">是否正式納入 .NET 重寫決議：</label>
+                    <select value={selectedReq.resolution} onChange={(e) => setSelectedReq({...selectedReq, resolution: e.target.value})} className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-bold">
+                      <option value="是">是 (100% 納入重寫)</option>
+                      <option value="待討論">待討論 (保留確認)</option>
+                      <option value="否">否 (維持現狀/改用替代方案)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="bg-slate-50 p-4 border-t border-slate-100 flex justify-end gap-2">
+              <button onClick={() => setIsEditModalOpen(false)} className="px-5 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-sm font-semibold hover:bg-slate-200">取消</button>
+              <button onClick={() => handleSaveEdit(selectedReq)} className="px-6 py-2.5 bg-teal-600 text-slate-950 rounded-xl text-sm font-bold hover:bg-teal-500">儲存規格決議</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
