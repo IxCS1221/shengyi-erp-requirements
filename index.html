@@ -274,7 +274,7 @@ function App() {
                 <span className="w-2.5 h-2.5 rounded-full bg-teal-500"></span> 各部門提出統計
               </h3>
               <div className="space-y-4">
-                {['業務部', '財務會計部', '倉管部'].map(dept => {
+                {['管理部', '業務部', '內勤部', '資訊部', '售服部', '儲運部'].map(dept => {
                   const count = requirements.filter(r => r.department === dept).length;
                   const percent = stats.total > 0 ? (count / stats.total) * 100 : 0;
                   return (
@@ -308,9 +308,12 @@ function App() {
                 />
                 <select value={filterDept} onChange={(e) => setFilterDept(e.target.value)} className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white">
                   <option value="All">所有部門</option>
+                  <option value="管理部">管理部</option>
                   <option value="業務部">業務部</option>
-                  <option value="財務會計部">財務會計部</option>
-                  <option value="倉管部">倉管部</option>
+                  <option value="內勤部">內勤部</option>
+                  <option value="資訊部">資訊部</option>
+                  <option value="售服部">售服部</option>
+                  <option value="儲運部">儲運部</option>
                 </select>
                 <select value={filterPriority} onChange={(e) => setFilterPriority(e.target.value)} className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white">
                   <option value="All">所有優先級</option>
@@ -424,9 +427,12 @@ function App() {
                 <div>
                   <label className="block text-xs font-bold text-slate-600 uppercase mb-2">提案部門 *</label>
                   <select value={newReqForm.department} onChange={(e) => setNewReqForm({...newReqForm, department: e.target.value})} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm">
+                    <option value="管理部">管理部</option>
                     <option value="業務部">業務部</option>
-                    <option value="財務會計部">財務會計部</option>
-                    <option value="倉管部">倉管部</option>
+                    <option value="內勤部">內勤部</option>
+                    <option value="資訊部">資訊部</option>
+                    <option value="售服部">售服部</option>
+                    <option value="儲運部">儲運部</option>
                   </select>
                 </div>
                 <div>
@@ -443,10 +449,11 @@ function App() {
                 <div>
                   <label className="block text-xs font-bold text-slate-600 uppercase mb-2">問題類型 *</label>
                   <select value={newReqForm.type} onChange={(e) => setNewReqForm({...newReqForm, type: e.target.value})} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm">
-                    <option value="資料建檔防呆">資料建檔防呆</option>
+                    <option value="防錯防呆">防錯防呆</option>
+                    <option value="建檔備份">建檔備份</option>
+                    <option value="銜接交接">銜接交接</option>
+                    <option value="資訊安全">資訊安全</option>
                     <option value="流程優化">流程優化</option>
-                    <option value="API 串接">API 串接 / 外部系統</option>
-                    <option value="介面易用性">介面易用性</option>
                     <option value="其他">其他</option>
                   </select>
                 </div>
